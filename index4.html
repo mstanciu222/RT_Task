@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reaction Time Experiment</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            background-color: #f0f0f0;
+        }
+
+        /* Screen 1: Welcome/Setup */
+        #welcome-screen {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            background-color: white;
+            z-index: 10;
+        }
+
+        .input-group {
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        input[type="text"] {
+            padding: 10px;
+            font-size: 16px;
+            border: 2px solid #ddd;
+            border-radius: 5px;
+            width: 250px;
+        }
+
+        button {
+            padding: 10px 25px;
+            font-size: 18px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+
+        button:hover {
+            background-color: #0056b3;
+        }
+
+        /* Screen 2: Task Canvas */
+        #task-canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background-color: #333; /* Dark background for contrast */
+            cursor: crosshair; /* Indicate clickable area */
+        }
+
+        /* General Hidden Utility */
+        .hidden {
+            display: none !important;
+        }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chartjs-plugin-annotation/2.2.1/chartjs-plugin-annotation.min.js"></script>
+</head>
+<body>
+
+    <div id="welcome-screen">
+        <h1>Welcome to the Experiment</h1>
+        <div class="input-group">
+            <p>Please enter your ID below (optional).</p>
+            <input type="text" id="participant-id" placeholder="Enter Participant ID" maxlength="20">
+        </div>
+        <button id="start-btn">Start Task</button>
+        <p id="status-message" class="hidden"></p>
+
+        <div id="chart-container" class="hidden" style="width: 80%; max-width: 800px; margin-top: 20px;">
+            <canvas id="results-chart"></canvas>
+        </div>
+    </div>
+
+    <canvas id="task-canvas" class="hidden"></canvas>
+
+    <script>
+        /*******************************************************
+         * CONFIGURATION
+         *******************************************************/
+        // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL HERE
+        const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxkjL11-QNDI5qhxF1paXG_LrqWlcjjE7Hj4PYDmbxOsCqMUqKcb5jsv-q7WooVuYF3/exec";
+
+        const TOTAL_TRIALS = 10;
+        const TARGET_RADIUS = 50; // px
+        const TARGET_COLOR = "lime";
+        const TRIAL_DELAY_MS = 500; // Time before new target appears
+
+        /*******************************************************
+         * STATE VARIABLES
+         *******************************************************/
+        let currentParticipantId = "";
+        let currentTrialNumber = 0;
+        let trialDataArray = []; // To store results locally for calculating the final average
+        let trialStartTime = 0;
+        let isTargetActive = false;
+        let targetX = 0;
+        let targetY = 0;
+
+        // DOM Elements
+        const welcomeScreen = document.getElementById('welcome-screen');
+        const taskCanvas = document.getElementById('task-canvas');
+        const idInput = document.getElementById('participant-id');
+        const startBtn = document.getElementById('start-btn');
+        const statusMsg = document.getElementById('status-message');
+        
+        const ctx = taskCanvas.getContext('2d');
+
+        /*******************************************************
+         * INITIALIZATION & SCREEN SWITCHING
+         *******************************************************/
+        // Set canvas dimensions to match window on load and resize
+        function resizeCanvas() {
+            taskCanvas.width = window.innerWidth;
+            taskCanvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        startBtn.addEventListener('click', initializeExperiment);
+
+        function initializeExperiment() {
+            // 1. Handle Participant ID
+            currentParticipantId = idInput.value.trim();
+            if (currentParticipantId === "") {
+                currentParticipantId = generateRandomId();
+            }
+
+            // 2. Clear previous data
+            currentTrialNumber = 0;
+            trialDataArray = [];
+
+            // 3. Switch Screens
+            welcomeScreen.classList.add('hidden');
+            taskCanvas.classList.remove('hidden');
+
+            // 4. Start the first trial loop
+            console.log(`Starting experiment for ID: ${currentParticipantId}`);
+            runNextTrial();
+        }
+
+        function generateRandomId() {
+            // Generates a simple 6-character alphanumeric random ID (e.g., Px7a91)
+            const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+            let result = 'P';
+            for (let i = 0; i < 5; i++) {
+                result += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            return result;
+        }
+
+        /*******************************************************
+         * EXPERIMENT LOGIC (The Loop)
+         *******************************************************/
+        function runNextTrial() {
+            currentTrialNumber++;
+            isTargetActive = false;
+            
+            // Clear the previous target visually
+            ctx.clearRect(0, 0, taskCanvas.width, taskCanvas.height);
+
+            if (currentTrialNumber > TOTAL_TRIALS) {
+                // Task is complete
+                finishExperiment();
+                return;
+            }
+
+            // A short delay before the target appears
+            setTimeout(drawTarget, TRIAL_DELAY_MS);
+        }
+
+        function drawTarget() {
+            // 1. Determine a truly random location within canvas boundaries
+            // We ensure the center is at least Radius px from the edge.
+            const minX = TARGET_RADIUS;
+            const maxX = taskCanvas.width - TARGET_RADIUS;
+            const minY = TARGET_RADIUS;
+            const maxY = taskCanvas.height - TARGET_RADIUS;
+
+            targetX = Math.floor(Math.random() * (maxX - minX + 1)) + minX;
+            targetY = Math.floor(Math.random() * (maxY - minY + 1)) + minY;
+
+            // 2. Draw the circle on canvas
+            ctx.beginPath();
+            ctx.arc(targetX, targetY, TARGET_RADIUS, 0, Math.PI * 2, false);
+            ctx.fillStyle = TARGET_COLOR;
+            ctx.fill();
+            ctx.closePath();
+
+            // 3. Record start time using high-resolution performance timer
+            trialStartTime = performance.now();
+            isTargetActive = true;
+        }
+
+        /*******************************************************
+         * CLICK/INTERACTION HANDLING & REAL-TIME POST
+         *******************************************************/
+        taskCanvas.addEventListener('mousedown', handleCanvasClick);
+
+        function handleCanvasClick(event) {
+            // Ignore clicks if a target isn't currently displayed
+            if (!isTargetActive) return;
+
+            // Get click coordinates relative to the canvas
+            const rect = taskCanvas.getBoundingClientRect();
+            const clickX = event.clientX - rect.left;
+            const clickY = event.clientY - rect.top;
+
+            // Calculate distance between click and circle center using Euclidean distance formula
+            const dx = clickX - targetX;
+            const dy = clickY - targetY;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            // Check if the click was within the radius
+            if (distance <= TARGET_RADIUS) {
+                handleHit();
+            }
+        }
+
+        function handleHit() {
+            // 1. Stop the timer and deactivate target
+            const rt_ms = Math.round(performance.now() - trialStartTime);
+            isTargetActive = false;
+
+            // 2. Record the data point locally for average calculation later
+            const trialResult = {
+                Participant_ID: currentParticipantId,
+                Trial_Number: currentTrialNumber,
+                Reaction_Time: rt_ms
+            };
+            trialDataArray.push(trialResult);
+            console.log(`Trial ${currentTrialNumber}: Hit! RT: ${rt_ms}ms`);
+
+            // NEW: 3. Send this specific trial immediately to Google Sheets (Real-Time Transfer)
+            fetch(GAS_WEB_APP_URL, {
+                method: 'POST',
+                mode: 'no-cors', 
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(trialResult)
+            }).catch(error => console.error("Real-time submission error:", error));
+
+            // 4. Advance to the next trial
+            runNextTrial();
+        }
+
+        /*******************************************************
+         * DATA SUBMISSION & CHARTING
+         *******************************************************/
+        async function finishExperiment() {
+            // Show welcome screen again, but with status
+            taskCanvas.classList.add('hidden');
+            welcomeScreen.classList.remove('hidden');
+            idInput.classList.add('hidden');
+            startBtn.classList.add('hidden');
+            document.querySelector('#welcome-screen p').innerText = "Task Complete!";
+            
+            showStatus("Loading historical results...", "#007bff");
+
+            // NEW: Calculate the user's average RT based on local array
+            const totalRT = trialDataArray.reduce((sum, trial) => sum + trial.Reaction_Time, 0);
+            const averageRT = Math.round(totalRT / trialDataArray.length);
+
+            try {
+                // Fetch historical data from Sheets to populate the chart
+                const response = await fetch(GAS_WEB_APP_URL);
+                let historicalData = await response.json();
+                
+                // Ensure it's an array even if the sheet was empty
+                if (!Array.isArray(historicalData)) historicalData = [];
+
+                // Render the Chart
+                renderHistogram(historicalData, averageRT);
+                showStatus(`Done! Your Average Reaction Time: ${averageRT}ms`, "green");
+                
+            } catch (error) {
+                console.error("GET Error:", error);
+                showStatus(`Data saved in real-time! Your average was ${averageRT}ms. (Failed to load chart)`, "orange");
+            }
+        }
+
+        // NEW: Function to generate the Histogram
+        function renderHistogram(dataArray, userAverage) {
+            document.getElementById('chart-container').classList.remove('hidden');
+            const chartCtx = document.getElementById('results-chart').getContext('2d');
+
+            // --- Binning Logic to create a Histogram ---
+            const binSize = 50; // Group RTs into 50ms buckets
+            const bins = {};
+
+            // If no data exists yet, create a baseline
+            if (dataArray.length === 0) dataArray = [userAverage]; 
+
+            const min = Math.floor(Math.min(...dataArray) / binSize) * binSize;
+            const max = Math.ceil(Math.max(...dataArray) / binSize) * binSize;
+
+            for (let i = min; i <= max; i += binSize) {
+                bins[i] = 0;
+            }
+
+            dataArray.forEach(rt => {
+                const bin = Math.floor(rt / binSize) * binSize;
+                if(bins[bin] !== undefined) bins[bin]++;
+            });
+
+            const binKeys = Object.keys(bins).map(Number).sort((a, b) => a - b);
+            const dataPoints = binKeys.map(key => bins[key]);
+            const displayLabels = binKeys.map(k => `${k}-${k + binSize}`);
+
+            const userBin = Math.floor(userAverage / binSize) * binSize;
+            const annotationXIndex = binKeys.indexOf(userBin);
+
+            // --- Chart.js Configuration ---
+            new Chart(chartCtx, {
+                type: 'bar',
+                data: {
+                    labels: displayLabels,
+                    datasets: [{
+                        label: 'Historical Reaction Times',
+                        data: dataPoints,
+                        backgroundColor: '#007bff',
+                        borderColor: '#0056b3',
+                        borderWidth: 1,
+                        barPercentage: 1.0,     
+                        categoryPercentage: 1.0 
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    scales: {
+                        x: { title: { display: true, text: 'Reaction Time (ms)' } },
+                        y: { title: { display: true, text: 'Number of Trials' }, beginAtZero: true, ticks: { stepSize: 1 } }
+                    },
+                    plugins: {
+                        annotation: {
+                            annotations: {
+                                line1: {
+                                    type: 'line',
+                                    xMin: annotationXIndex !== -1 ? annotationXIndex : 0,
+                                    xMax: annotationXIndex !== -1 ? annotationXIndex : 0,
+                                    borderColor: 'red',
+                                    borderWidth: 3,
+                                    borderDash: [5, 5],
+                                    label: {
+                                        display: true,
+                                        content: `Your Avg: ${userAverage}ms`,
+                                        position: 'start',
+                                        backgroundColor: 'rgba(255, 0, 0, 0.8)'
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function showStatus(message, color) {
+            statusMsg.innerText = message;
+            statusMsg.style.color = color;
+            statusMsg.classList.remove('hidden');
+        }
+
+    </script>
+</body>
+</html>
